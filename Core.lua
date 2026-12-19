@@ -2,12 +2,15 @@
 --  PallyPower Integration  (WoW Forever)
 --
 --  Hover an EllesmereUI or DaylightUI player, party or raid frame and:
---    mouse wheel   picks the blessing for that player (your PallyPower
---                  individual assignment, synced to the other paladins);
+--    mouse wheel   picks the blessing for that player (a preview: once you
+--                  cast it, it becomes your PallyPower assignment and syncs);
 --                  optionally with Shift, Ctrl or Alt held
 --    cast click    casts the picked blessing on them (middle-click by
 --                  default; button 4/5 or a modifier + click in the settings)
---  An icon on the frame shows the pick and how long your blessing has left.
+--  An icon on the frame shows the pick and how long your blessing has left
+--  (green: yours is on them, yellow: yours is running out, red: yours is
+--  missing, greyed: missing but not yours to keep up); tooltip lines show which
+--  paladin cast each blessing.
 --  Works in combat: the choices for every group member are prepared out of
 --  combat, and the wheel steps through them in secure code. Optionally hides
 --  PallyPower's own bar.
@@ -67,10 +70,14 @@ ns.DEFAULTS = {
 	borderColor  = {r = 0, g = 0, b = 0, a = 1},
 	showMissing  = true,          -- border turns this color when the player lacks your blessing
 	missingColor = {r = 0.9, g = 0.15, b = 0.15, a = 1},
+	showMine     = true,          -- border turns this color when the blessing on them is yours
+	mineColor    = {r = 0.2, g = 0.85, b = 0.2, a = 1},
+	showExpiring = true,          -- ...and this color once yours has little time left
+	expiringSecs = 30,
+	expiringColor = {r = 1, g = 0.85, b = 0.1, a = 1},
+	dimOthers    = true,          -- grey icon when it is missing and not yours to keep up
 	-- cooldown (your blessing's remaining time on that player)
 	cdSwipe      = true,
-	cdSwipeAlpha = 0.7,
-	cdReverse    = false,
 	cdText       = true,
 	cdThreshold  = 0,             -- minutes; timer text only below this (0 = always)
 	cdTextSize   = 10,
@@ -78,7 +85,12 @@ ns.DEFAULTS = {
 	cdTextPos    = "CENTER",
 	cdTextX      = 0,
 	cdTextY      = 0,
+	-- who cast which blessing, shown while hovering a frame
+	casters      = "tooltip",     -- key into ns.CASTER_MODES
 }
+
+ns.CASTER_MODES = {tooltip = "Tooltip lines", off = "Off"}
+ns.CASTER_MODE_ORDER = {"tooltip", "off"}
 
 -- key -> { label, icon point, frame point }
 ns.ANCHORS = {
@@ -152,6 +164,7 @@ function ns.DB()
 		if not ns.TEXT_POINTS[db.cdTextPos] then db.cdTextPos = ns.DEFAULTS.cdTextPos end
 		if not ns.CAST_BUTTONS[db.castButton] then db.castButton = ns.DEFAULTS.castButton end
 		if not ns.WHEEL_MODS[db.wheelMod] then db.wheelMod = ns.DEFAULTS.wheelMod end
+		if not ns.CASTER_MODES[db.casters] then db.casters = ns.DEFAULTS.casters end
 	end
 	return db
 end
@@ -169,6 +182,9 @@ ns.icons = icons
 local cache = {}        -- unit token -> { name, classID, list = { {b, spell, icon, track} }, k }
 local applied = {}      -- unit token -> number of entries written to the header
 local refreshing = false
+-- Wheel picks not cast yet: player name -> blessing number (0 = the class blessing).
+-- The pick is only a preview until you cast it; then it becomes your assignment.
+local previews = {}
 local dirty = false
 local hoverFrame
 
@@ -356,9 +372,25 @@ end
 -- Paints icon o on unit frame f.
 --   texture, usable : the picked blessing's icon and whether you can cast it
 --   state, start, duration : from BlessingState
--- Returns the time the timer text needs a repaint (threshold), or nil.
-function ns.PaintIcon(o, f, texture, usable, state, start, duration)
+--   owner : "mine" (you cast the one on them), "theirs" (another paladin's is on them),
+--           "missing" (yours to cast, not on them), "none" (not on them, not yours)
+--           or nil (can't tell)
+-- Returns the next time the icon needs a repaint (timer threshold, expiring), or nil.
+function ns.PaintIcon(o, f, texture, usable, state, start, duration, owner)
 	local d = ns.DB()
+	local wake
+
+	-- your blessing on them with little time left
+	local expiring = false
+	if owner == "mine" and state == "timed" and d.showExpiring then
+		local remain = start + duration - GetTime()
+		local secs = d.expiringSecs or 30
+		if remain <= secs then
+			expiring = true
+		else
+			wake = GetTime() + (remain - secs) + 0.05
+		end
+	end
 
 	-- border and icon
 	local bs = d.borderSize or 0
@@ -368,14 +400,21 @@ function ns.PaintIcon(o, f, texture, usable, state, start, duration)
 	end
 	o:SetBackdropColor(0, 0, 0, 0.6)
 	if bs > 0 then
-		local c = (state == "missing" and d.showMissing) and d.missingColor or d.borderColor
+		local c = d.borderColor
+		if owner == "missing" and d.showMissing then
+			c = d.missingColor
+		elseif expiring then
+			c = d.expiringColor
+		elseif owner == "mine" and d.showMine then
+			c = d.mineColor
+		end
 		o:SetBackdropBorderColor(c.r, c.g, c.b, c.a or 1)
 	end
 	o.icon:ClearAllPoints()
 	o.icon:SetPoint("TOPLEFT", bs, -bs)
 	o.icon:SetPoint("BOTTOMRIGHT", -bs, bs)
 	o.icon:SetTexture(texture or NONE_ICON)
-	o.icon:SetDesaturated(not usable)
+	o.icon:SetDesaturated(not usable or (owner == "none" and d.dimOthers))
 
 	-- position and size
 	local a = ns.ANCHORS[d.anchor] or ns.ANCHORS.RIGHT
@@ -403,11 +442,14 @@ function ns.PaintIcon(o, f, texture, usable, state, start, duration)
 	o:SetFrameLevel(math.max(f:GetFrameLevel(), target:GetFrameLevel()) + 20)
 
 	-- cooldown: your blessing's time left on that player
-	local cd, wake = o.cd, nil
+	local cd = o.cd
 	if state == "timed" and (d.cdSwipe or d.cdText) then
+		-- The swipe looks like the frame's own buffs: both UIs shade the time
+		-- that has passed in black at 60%; DaylightUI also uses a flat texture.
 		cd:SetDrawSwipe(d.cdSwipe and true or false)
-		cd:SetSwipeColor(0, 0, 0, d.cdSwipeAlpha or 0.7)
-		cd:SetReverse(d.cdReverse and true or false)
+		if duiFrames[f] then cd:SetSwipeTexture(WHITE) end
+		cd:SetSwipeColor(0, 0, 0, 0.6)
+		cd:SetReverse(true)
 		cd:SetCooldown(start, duration)
 		local hideText = not d.cdText
 		local thr = (d.cdThreshold or 0) * 60
@@ -415,7 +457,8 @@ function ns.PaintIcon(o, f, texture, usable, state, start, duration)
 			local remain = start + duration - GetTime()
 			if remain > thr then
 				hideText = true
-				wake = GetTime() + (remain - thr) + 0.05
+				local at = GetTime() + (remain - thr) + 0.05
+				if not wake or at < wake then wake = at end
 			end
 		end
 		cd:SetHideCountdownNumbers(hideText)
@@ -521,7 +564,7 @@ local function UpdateIcon(f, condition)
 		return
 	end
 	local state, start, duration = BlessingState(u, e.track)
-	ScheduleWake(ns.PaintIcon(o, f, e.icon, e.spell ~= nil, state, start, duration))
+	ScheduleWake(ns.PaintIcon(o, f, e.icon, e.spell ~= nil, state, start, duration, ns.Owner(u, c, e, state)))
 end
 
 function UpdateIcons()
@@ -530,14 +573,176 @@ function UpdateIcons()
 end
 ns.UpdateIcons = UpdateIcons
 
+-------------------------------------------------------------------------------
+--  Who cast which blessing: tooltip lines on the hovered frame, and whether
+--  the blessing on the pick icon is yours (its green border)
+-------------------------------------------------------------------------------
+local blessingByName    -- aura name -> blessing number (normal and greater)
+
+local function BlessingNames()
+	if blessingByName then return blessingByName end
+	local t = {}
+	for b = 1, 7 do
+		local n, g = PP.Spells and PP.Spells[b], PP.GSpells and PP.GSpells[b]
+		if type(n) == "string" and n ~= "" then t[n] = b end
+		if type(g) == "string" and g ~= "" then t[g] = b end
+	end
+	if next(t) then blessingByName = t end
+	return t
+end
+
+-- The paladin blessings on unit, in aura order: { b, name, icon, caster, mine }.
+-- Second return: true when the client hides auras from addons (combat).
+-- Kept per unit until its auras change (ForgetBlessings): every icon repaint
+-- asks, and a raid repaints up to 40 icons at once.
+local blessingsSeen = {}  -- unit -> { list, hidden }
+local mineMemory = {}     -- "unit:b" -> true / false, the last answer seen (see MineOn)
+
+local function ForgetBlessings(unit)
+	if unit then blessingsSeen[unit] = nil return end
+	wipe(blessingsSeen)
+	wipe(mineMemory)
+end
+
+local function UnitBlessings(unit)
+	local seen = blessingsSeen[unit]
+	if seen then return seen[1], seen[2] end
+	local out, hidden = {}, false
+	local get = C_UnitAuras and C_UnitAuras.GetAuraDataByIndex
+	if not get then return out, hidden end
+	local names = BlessingNames()
+	for i = 1, 40 do
+		local a = get(unit, i, "HELPFUL")
+		if not a then break end
+		local name = a.name
+		if issecret(name) then
+			hidden = true
+		elseif name and names[name] then
+			local src = a.sourceUnit
+			local caster, mine
+			if src and not issecret(src) then
+				caster = UnitName(src)
+				if issecret(caster) then caster = nil end
+				mine = UnitIsUnit(src, "player") and true or false
+			end
+			out[#out + 1] = {b = names[name], name = name, icon = a.icon, caster = caster, mine = mine}
+		end
+	end
+	blessingsSeen[unit] = {out, hidden}
+	return out, hidden
+end
+
+-- Is blessing number b on unit one you cast? nil when the client hides auras
+-- (combat): then the last answer seen for that player and blessing.
+local function MineOn(unit, b)
+	if not b or b == 0 then return false end
+	local list, hidden = UnitBlessings(unit)
+	local key = unit .. ":" .. b
+	for _, e in ipairs(list) do
+		if e.b == b and e.mine ~= nil then
+			mineMemory[key] = e.mine
+			return e.mine
+		end
+	end
+	if hidden then return mineMemory[key] end
+	mineMemory[key] = nil
+	return false
+end
+
+-- Is the blessing on the pick icon yours to keep up? Your PallyPower assignment
+-- for that player: an individual pick, or your class assignment.
+local function YoursToCast(c, e)
+	if not e.track or e.track == 0 then return false end
+	if e.b ~= 0 then return Assigned(c.name, c.classID) == e.b end
+	local _, greater = PP:GetSpellID(c.classID)
+	return greater == e.track
+end
+
+-- "mine" / "theirs" / "missing" / "none" / nil for the pick icon (see ns.PaintIcon).
+function ns.Owner(unit, c, e, state)
+	if not state then return nil end
+	if state == "missing" then
+		return YoursToCast(c, e) and "missing" or "none"
+	end
+	local mine = MineOn(unit, e.track)
+	if mine == nil then return nil end
+	return mine and "mine" or "theirs"
+end
+
+local function CasterColor(e)
+	if e.mine then return 0.25, 1, 0.25 end
+	local c = RAID_CLASS_COLORS and RAID_CLASS_COLORS.PALADIN
+	if c then return c.r, c.g, c.b end
+	return 0.96, 0.55, 0.73
+end
+
+-- Tooltip lines: added to the frame's own unit tooltip, or a tooltip of our own
+-- when the frame doesn't show one.
+local tipFrame, tipOurs -- the frame whose tooltip has our lines; whether we opened it
+
+local function AddTooltipLines(f)
+	if ns.DB().casters ~= "tooltip" then return end
+	if hoverFrame ~= f or not Active() then return end
+	local u = f:GetAttribute("unit")
+	if not u or not UnitExists(u) then return end
+	local tip = GameTooltip
+	if tipFrame == f and tip:IsShown() and tip:GetOwner() == f then return end
+	local list, hidden = UnitBlessings(u)
+	local theirs = tip:IsShown() and tip:GetOwner() == f
+	if not theirs then
+		tip:SetOwner(f, "ANCHOR_RIGHT")
+		local name = GetUnitName(u, true)
+		local r, g, b = 1, 1, 1
+		local cls = UnitClassBase(u)
+		local c = cls and RAID_CLASS_COLORS and RAID_CLASS_COLORS[cls]
+		if c then r, g, b = c.r, c.g, c.b end
+		tip:SetText(name or u, r, g, b)
+	end
+	tip:AddLine("Blessings", 1, 0.82, 0)
+	if #list == 0 then
+		tip:AddLine(hidden and "Hidden in combat" or "None", 0.6, 0.6, 0.6)
+	end
+	for _, e in ipairs(list) do
+		local left = e.icon and ("|T" .. e.icon .. ":14:14:0:0:64:64:5:59:5:59|t " .. e.name) or e.name
+		local r, g, b = CasterColor(e)
+		tip:AddDoubleLine(left, e.mine and "You" or (e.caster or "Unknown"), 1, 1, 1, r, g, b)
+	end
+	tip:Show()
+	tipFrame, tipOurs = f, not theirs
+end
+
+-- A refreshed unit tooltip drops our lines: add them back.
+local function HookTooltip()
+	pcall(GameTooltip.HookScript, GameTooltip, "OnTooltipCleared", function()
+		tipFrame, tipOurs = nil, nil
+		if hoverFrame then C_Timer.After(0, function() if hoverFrame then AddTooltipLines(hoverFrame) end end) end
+	end)
+end
+
+-- Blessings on the hovered unit changed: rebuild our own tooltip (the frame's own one refreshes itself).
+local function CastersChanged(unit)
+	local f = hoverFrame
+	if not f or f:GetAttribute("unit") ~= unit then return end
+	if tipFrame == f and tipOurs then
+		tipFrame = nil
+		AddTooltipLines(f)
+	end
+end
+
 local function OnFrameEnter(f)
 	hoverFrame = f
 	UpdateIcon(f, Verdict(ns.DB()))
+	-- the frame's own tooltip usually appears in the same OnEnter: add to it a moment later
+	C_Timer.After(0, function() AddTooltipLines(f) end)
 end
 
 local function OnFrameLeave(f)
 	if hoverFrame == f then hoverFrame = nil end
 	UpdateIcon(f, Verdict(ns.DB()))
+	if tipFrame == f then
+		if tipOurs and GameTooltip:GetOwner() == f then GameTooltip:Hide() end
+		tipFrame, tipOurs = nil, nil
+	end
 end
 
 -------------------------------------------------------------------------------
@@ -559,7 +764,9 @@ end
 local function BuildChoices(unit)
 	local name, classID = UnitInfo(unit)
 	if not name then return end
-	local current = Assigned(name, classID)
+	local assigned = Assigned(name, classID)
+	local current = previews[name]
+	if current == nil then current = assigned end
 	local list, k = {}, 1
 
 	local _, classBlessing = PP:GetSpellID(classID)
@@ -572,9 +779,10 @@ local function BuildChoices(unit)
 	local isSelf = (name == PP.player)
 	local last = isSelf and 6 or 7 -- no Blessing of Sacrifice on yourself
 	for i = 1, last do
-		if i == current or (PP:CanBuff(PP.player, i) and PP:NeedsBuff(classID, i, name)) then
+		local keep = (i == current or i == assigned)
+		if keep or (PP:CanBuff(PP.player, i) and PP:NeedsBuff(classID, i, name)) then
 			local spell = PP:CanBuffBlessing(i, 0, unit)
-			if spell or i == current then
+			if spell or keep then
 				list[#list + 1] = {b = i, spell = spell, track = i, icon = PP.NormalBlessingIcons[i]}
 				if i == current then k = #list end
 			end
@@ -770,7 +978,7 @@ local function QueueIcons()
 end
 
 -------------------------------------------------------------------------------
---  A wheel step changed a unit's pick: make it the PallyPower assignment.
+--  A wheel step changed a unit's pick: a preview until you cast it.
 -------------------------------------------------------------------------------
 local function OnHeaderAttribute(_, name, value)
 	if refreshing or type(name) ~= "string" then return end
@@ -779,11 +987,39 @@ local function OnHeaderAttribute(_, name, value)
 	local e = c and value and c.list[value]
 	if not e then return end
 	c.k = value
-	Assign(c.name, c.classID, e.b)
+	previews[c.name] = (e.b ~= Assigned(c.name, c.classID)) and e.b or nil
 	UpdateIcons()
 	-- You can show up twice (player frame + your party/raid frame): rebuild so both agree.
 	-- In combat the other frame catches up when combat ends.
 	if not InCombatLockdown() then QueueRefresh() end
+end
+
+-------------------------------------------------------------------------------
+--  You cast a player's pick: it becomes your PallyPower assignment.
+--  SENT names the target, SUCCEEDED (same cast GUID) says it went off.
+-------------------------------------------------------------------------------
+local castTargets = {}  -- cast GUID -> target name
+
+local function SpellName(id)
+	if C_Spell and C_Spell.GetSpellName then return C_Spell.GetSpellName(id) end
+	return GetSpellInfo and (GetSpellInfo(id))
+end
+
+local function OnCastSucceeded(guid, spellID)
+	local target = guid and castTargets[guid]
+	if not target then return end
+	castTargets[guid] = nil
+	local b = BlessingNames()[SpellName(spellID) or ""]
+	if not b then return end
+	for u, c in pairs(cache) do
+		local e = c.list[c.k]
+		if e and e.track == b and (c.name == target or UnitName(u) == target) then
+			previews[c.name] = nil
+			if e.b ~= Assigned(c.name, c.classID) then Assign(c.name, c.classID, e.b) end
+			UpdateIcons()
+			return
+		end
+	end
 end
 
 -------------------------------------------------------------------------------
@@ -801,6 +1037,7 @@ local function Setup()
 	wheel = CreateFrame("Button", WHEEL_BUTTON, UIParent, "SecureActionButtonTemplate")
 	wheel:RegisterForClicks("AnyDown", "AnyUp")
 	header:WrapScript(wheel, "OnClick", WHEEL)
+	HookTooltip()
 
 	-- PallyPower rebuilds its layout whenever the roster, spells or assignments change.
 	hooksecurefunc(PP, "UpdateLayout", QueueRefresh)
@@ -813,14 +1050,31 @@ local function Setup()
 	ev:RegisterEvent("PLAYER_ENTERING_WORLD")
 	ev:RegisterEvent("SPELLS_CHANGED")
 	ev:RegisterEvent("UNIT_AURA")
-	ev:SetScript("OnEvent", function(_, event, unit)
-		if event == "UNIT_AURA" then
+	ev:RegisterUnitEvent("UNIT_SPELLCAST_SENT", "player")
+	ev:RegisterUnitEvent("UNIT_SPELLCAST_SUCCEEDED", "player")
+	ev:RegisterUnitEvent("UNIT_SPELLCAST_FAILED", "player")
+	ev:RegisterUnitEvent("UNIT_SPELLCAST_INTERRUPTED", "player")
+	ev:SetScript("OnEvent", function(_, event, unit, a2, a3)
+		if event == "UNIT_SPELLCAST_SENT" then
+			-- (unit, target, castGUID, spellID)
+			if type(a2) == "string" and a2 ~= "" and a3 then castTargets[a3] = a2 end
+		elseif event == "UNIT_SPELLCAST_SUCCEEDED" then
+			OnCastSucceeded(a2, a3)
+		elseif event == "UNIT_SPELLCAST_FAILED" or event == "UNIT_SPELLCAST_INTERRUPTED" then
+			if a2 then castTargets[a2] = nil end
+		elseif event == "UNIT_AURA" then
+			ForgetBlessings(unit)
 			if unit and cache[unit] then QueueIcons() end
+			if unit then CastersChanged(unit) end
 		elseif event == "PLAYER_REGEN_ENABLED" then
+			ForgetBlessings()  -- auras readable again
 			if dirty then Refresh() else UpdateIcons() end
 		elseif event == "PLAYER_REGEN_DISABLED" then
 			UpdateIcons()
 		else
+			if event == "GROUP_ROSTER_UPDATE" or event == "PLAYER_ENTERING_WORLD" then
+				ForgetBlessings()  -- unit tokens may point at other players now
+			end
 			QueueRefresh()
 		end
 	end)

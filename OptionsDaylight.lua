@@ -74,8 +74,6 @@ local function hoverOnly() local v = D().visibility; return v == "never" or v ==
 local anchorLabels = {}
 for key, a in pairs(ns.ANCHORS) do anchorLabels[key] = a[1] end
 
-local swipeGet = function() return math.floor((D().cdSwipeAlpha or 0.7) * 100 + 0.5) end
-local swipeSet = function(v) D().cdSwipeAlpha = v / 100; Changed() end
 
 local options = {pages = {{
 	id = "main", label = "Blessings",
@@ -115,12 +113,19 @@ local options = {pages = {{
 			Toggle("showMissing", "Highlight a missing blessing",
 				"Colors the border when the player doesn't have your blessing.", NoBorder),
 			ColorRow("missingColor", "Missing color", function() return NoBorder() or not D().showMissing end),
+			Toggle("showMine", "Highlight your blessing",
+				"Colors the border when the blessing on the player is one you cast (not another paladin's).", NoBorder),
+			ColorRow("mineColor", "Your color", function() return NoBorder() or not D().showMine end),
+			Toggle("showExpiring", "Highlight running out",
+				"Colors the border when your blessing on the player is about to run out.", NoBorder),
+			ColorRow("expiringColor", "Running out color", function() return NoBorder() or not D().showExpiring end),
+			Slider("expiringSecs", "Running out under", 5, 300, 5, "s", nil,
+				function() return NoBorder() or not D().showExpiring end),
+			Toggle("dimOthers", "Grey out not yours",
+				"Greys the icon when the player doesn't have the blessing and it isn't yours to keep up."),
 		}},
 		{label = "Cooldown", items = {
-			Toggle("cdSwipe", "Show swipe", "Darkens the icon as your blessing on that player runs down."),
-			{type = "slider", label = "Swipe opacity", min = 0, max = 100, step = 5, unit = "%",
-				get = swipeGet, set = swipeSet, default = function() return 70 end, disabled = Off("cdSwipe")},
-			Toggle("cdReverse", "Reverse swipe", nil, Off("cdSwipe")),
+			Toggle("cdSwipe", "Show swipe", "Shades the icon as your blessing on that player runs down, the same way the frame's own buffs do."),
 			Toggle("cdText", "Show timer text"),
 			Slider("cdThreshold", "Timer under (minutes)", 0, 60, 1, nil,
 				"Only show the timer text once the blessing has less than this many minutes left. 0 always shows it.",
@@ -130,6 +135,11 @@ local options = {pages = {{
 			ColorRow("cdTextColor", "Text color", Off("cdText")),
 			Slider("cdTextX", "Text X offset", -30, 30, 1, "px", nil, Off("cdText")),
 			Slider("cdTextY", "Text Y offset", -30, 30, 1, "px", nil, Off("cdText")),
+		}},
+		{label = "Blessing Casters", items = {
+			Dropdown("casters", "Show casters", ns.CASTER_MODES, ns.CASTER_MODE_ORDER,
+				"While you hover a frame, the tooltip lists every paladin blessing on that player and who cast it.",
+				Off("enabled")),
 		}},
 		{label = "Assignments", items = {
 			{type = "button", label = "PallyPower blessing assignments", text = "Open",

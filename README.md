@@ -4,7 +4,7 @@ WoW Forever addon that lets a paladin pick and cast PallyPower blessings straigh
 
 Hover your player, party or raid frame, then:
 
-- **Mouse wheel** picks the blessing for that player. The pick becomes your PallyPower individual assignment and syncs to the other paladins.
+- **Mouse wheel** picks the blessing for that player. The pick is a preview until you cast it. Then it becomes your PallyPower individual assignment and syncs to the other paladins.
 - **Middle-click** casts it. You can change the cast click (mouse button 4 or 5, or Shift, Ctrl or Alt with a click) and require a modifier while scrolling.
 
 An icon on the hovered frame shows the current pick. This works in combat. If raid slots shuffle mid-fight, the choices catch up when combat ends.

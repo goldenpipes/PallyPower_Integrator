@@ -220,7 +220,7 @@ local function PaintPreview()
 	if b == 0 then b = 2 end
 	local tex = (PP.NormalBlessingIcons and PP.NormalBlessingIcons[b]) or nil
 	local dur = 3600
-	ns.PaintIcon(o, m, tex, true, "timed", GetTime() - (dur - 42 * 60), dur)
+	ns.PaintIcon(o, m, tex, true, "timed", GetTime() - (dur - 42 * 60), dur, "mine")
 end
 ns.RefreshPreview = PaintPreview
 
@@ -378,18 +378,28 @@ local function BuildPage(_, parent, yOffset)
 			tooltip = "Colors the border when the player doesn't have your blessing."},
 		{type = "colorpicker", text = "Missing Color", hasAlpha = true, getValue = GetColor("missingColor"), setValue = SetColor("missingColor"),
 			disabled = function() return not d().showMissing or (d().borderSize or 0) == 0 end}); y = y - h
+	_, h = W:DualRow(parent, y,
+		{type = "toggle", text = "Highlight Your Blessing", getValue = Get("showMine"), setValue = Set("showMine"),
+			disabled = function() return (d().borderSize or 0) == 0 end, disabledTooltip = "Needs a border.",
+			tooltip = "Colors the border when the blessing on the player is one you cast (not another paladin's)."},
+		{type = "colorpicker", text = "Your Color", hasAlpha = true, getValue = GetColor("mineColor"), setValue = SetColor("mineColor"),
+			disabled = function() return not d().showMine or (d().borderSize or 0) == 0 end}); y = y - h
+	_, h = W:DualRow(parent, y,
+		{type = "toggle", text = "Highlight Running Out", getValue = Get("showExpiring"), setValue = Set("showExpiring"),
+			disabled = function() return (d().borderSize or 0) == 0 end, disabledTooltip = "Needs a border.",
+			tooltip = "Colors the border when your blessing on the player is about to run out."},
+		{type = "colorpicker", text = "Running Out Color", hasAlpha = true, getValue = GetColor("expiringColor"), setValue = SetColor("expiringColor"),
+			disabled = function() return not d().showExpiring or (d().borderSize or 0) == 0 end}); y = y - h
+	_, h = W:DualRow(parent, y,
+		{type = "slider", text = "Running Out Under (sec)", min = 5, max = 300, step = 5, getValue = Get("expiringSecs"), setValue = Set("expiringSecs"),
+			disabled = function() return not d().showExpiring or (d().borderSize or 0) == 0 end},
+		{type = "toggle", text = "Grey Out Not Yours", getValue = Get("dimOthers"), setValue = Set("dimOthers"),
+			tooltip = "Greys the icon when the player doesn't have the blessing and it isn't yours to keep up."}); y = y - h
 
 	_, h = W:SectionHeader(parent, "COOLDOWN", y); y = y - h
 	_, h = W:DualRow(parent, y,
 		{type = "toggle", text = "Show Swipe", getValue = Get("cdSwipe"), setValue = Set("cdSwipe"),
-			tooltip = "Darkens the icon as your blessing on that player runs down."},
-		{type = "slider", text = "Swipe Opacity", min = 0, max = 100, step = 5,
-			getValue = function() return math.floor((d().cdSwipeAlpha or 0.7) * 100 + 0.5) end,
-			setValue = function(v) d().cdSwipeAlpha = v / 100; Changed() end,
-			disabled = Off("cdSwipe")}); y = y - h
-	_, h = W:DualRow(parent, y,
-		{type = "toggle", text = "Reverse Swipe", getValue = Get("cdReverse"), setValue = Set("cdReverse"),
-			disabled = Off("cdSwipe")},
+			tooltip = "Shades the icon as your blessing on that player runs down, the same way the frame's own buffs do."},
 		{type = "toggle", text = "Show Timer Text", getValue = Get("cdText"), setValue = Set("cdText")}); y = y - h
 	_, h = W:DualRow(parent, y,
 		{type = "slider", text = "Timer Under (min)", min = 0, max = 60, step = 1, getValue = Get("cdThreshold"), setValue = Set("cdThreshold"),
@@ -406,6 +416,13 @@ local function BuildPage(_, parent, yOffset)
 			disabled = Off("cdText")},
 		{type = "slider", text = "Text Y Offset", min = -30, max = 30, step = 1, getValue = Get("cdTextY"), setValue = Set("cdTextY"),
 			disabled = Off("cdText")}); y = y - h
+
+	_, h = W:SectionHeader(parent, "BLESSING CASTERS", y); y = y - h
+	_, h = W:DualRow(parent, y,
+		{type = "dropdown", text = "Show Casters", values = ns.CASTER_MODES, order = ns.CASTER_MODE_ORDER,
+			getValue = Get("casters"), setValue = Set("casters"),
+			disabled = Off("enabled"), disabledTooltip = "Blessings on Unit Frames is off.",
+			tooltip = "While you hover a frame, the tooltip lists every paladin blessing on that player and who cast it."}); y = y - h
 
 	_, h = W:SectionHeader(parent, "ASSIGNMENTS", y); y = y - h
 	_, h = W:WideButton(parent, "Open PallyPower Blessing Assignments", y, OpenAssignments); y = y - h
