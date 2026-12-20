@@ -2,10 +2,11 @@
 ## Title: PallyPower Integration
 ## Notes: Pick and cast PallyPower blessings from EllesmereUI or DaylightUI unit frames: hover, mouse wheel to pick, click to cast.
 ## Author: goldenpipes
+## IconTexture: Interface\AddOns\PallyPower_Integration\icon.png
 ## Version: @project-version@
 ## Dependencies: PallyPower
 ## OptionalDeps: EllesmereUI, EllesmereUIRaidFrames, EllesmereUIUnitFrames, DaylightUI, DaylightUI_UnitFrames
-## SavedVariables: PallyPowerEUIDB
+## SavedVariables: PallyPowerIntegrationDB
 ## X-Category: Paladin
 ## X-Curse-Project-ID: 1795465
 

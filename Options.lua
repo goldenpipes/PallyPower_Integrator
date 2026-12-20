@@ -1,12 +1,12 @@
 -------------------------------------------------------------------------------
---  Settings page in the EllesmereUI options panel, and the /ppe command.
+--  Settings page in the EllesmereUI options panel, and the /ppi command.
 -------------------------------------------------------------------------------
 local ADDON, ns = ...
 if not ns.DB then return end -- Core.lua stopped early (not WoW Forever)
 
 local EUI = EllesmereUI
 local PP = PallyPower
-local PLUGIN_ID = ADDON -- "PallyPower_EllesmereUI": the plugin id is the folder name
+local PLUGIN_ID = ADDON -- "PallyPower_Integration": the plugin id is the folder name
 local WHITE = "Interface\\Buttons\\WHITE8x8"
 local issecretvalue = _G.issecretvalue or function() return false end
 
@@ -320,7 +320,7 @@ local function BuildPage(_, parent, yOffset)
 			tooltip = "Hover an EllesmereUI player, party or raid frame: the mouse wheel picks that player's blessing and the cast click casts it. Works in combat."},
 		{type = "toggle", text = "Hide PallyPower Bar", getValue = Get("hideBar"), setValue = Set("hideBar"),
 			disabled = Off("enabled"), disabledTooltip = "Blessings on Unit Frames is off.",
-			tooltip = "Hides PallyPower's own buff bar. /ppe assign, /pp blessings or a left-click on the minimap icon still open the assignment window."}); y = y - h
+			tooltip = "Hides PallyPower's own buff bar. /ppi assign, /pp blessings or a left-click on the minimap icon still open the assignment window."}); y = y - h
 
 	_, h = W:SectionHeader(parent, "BINDINGS", y); y = y - h
 	_, h = W:DualRow(parent, y,
@@ -394,7 +394,7 @@ local function BuildPage(_, parent, yOffset)
 		{type = "slider", text = "Running Out Under (sec)", min = 5, max = 300, step = 5, getValue = Get("expiringSecs"), setValue = Set("expiringSecs"),
 			disabled = function() return not d().showExpiring or (d().borderSize or 0) == 0 end},
 		{type = "toggle", text = "Grey Out Not Yours", getValue = Get("dimOthers"), setValue = Set("dimOthers"),
-			tooltip = "Greys the icon when the player doesn't have the blessing and it isn't yours to keep up."}); y = y - h
+			tooltip = "Greys the icon when the blessing isn't yours to keep up. Its timer still shows if it's on them."}); y = y - h
 
 	_, h = W:SectionHeader(parent, "COOLDOWN", y); y = y - h
 	_, h = W:DualRow(parent, y,
@@ -422,7 +422,9 @@ local function BuildPage(_, parent, yOffset)
 		{type = "dropdown", text = "Show Casters", values = ns.CASTER_MODES, order = ns.CASTER_MODE_ORDER,
 			getValue = Get("casters"), setValue = Set("casters"),
 			disabled = Off("enabled"), disabledTooltip = "Blessings on Unit Frames is off.",
-			tooltip = "While you hover a frame, the tooltip lists every paladin blessing on that player and who cast it."}); y = y - h
+			tooltip = "While you hover a frame, the tooltip lists every paladin blessing on that player and who cast it."},
+		{type = "toggle", text = "Tell Them I Replaced It", getValue = Get("tellReplaced"), setValue = Set("tellReplaced"),
+			tooltip = "When your cast replaces another paladin's copy of that blessing, says so in /say."}); y = y - h
 
 	_, h = W:SectionHeader(parent, "ASSIGNMENTS", y); y = y - h
 	_, h = W:WideButton(parent, "Open PallyPower Blessing Assignments", y, OpenAssignments); y = y - h
@@ -453,11 +455,11 @@ if EUI and EUI.RegisterPlugin then
 end
 
 -------------------------------------------------------------------------------
---  /ppe            open the settings
---  /ppe assign     open PallyPower's blessing assignment window
+--  /ppi            open the settings
+--  /ppi assign     open PallyPower's blessing assignment window
 -------------------------------------------------------------------------------
-SLASH_PALLYPOWEREUI1 = "/ppe"
-SlashCmdList.PALLYPOWEREUI = function(msg)
+SLASH_PALLYPOWERINTEGRATION1 = "/ppi"
+SlashCmdList.PALLYPOWERINTEGRATION = function(msg)
 	msg = (msg or ""):lower():match("^%s*(.-)%s*$")
 	if msg == "assign" or msg == "blessings" then
 		OpenAssignments()

@@ -1,4 +1,4 @@
-package-as: PallyPower_EllesmereUI
+package-as: PallyPower_Integration
 enable-nolib-creation: no
 
 ignore:

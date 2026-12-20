@@ -1,7 +1,7 @@
 -------------------------------------------------------------------------------
 --  Settings page in DaylightUI's options window (a DaylightUI plugin), for
 --  players without EllesmereUI. The rows read and write the same saved table
---  as the EllesmereUI page (PallyPowerEUIDB), so both always agree. With
+--  as the EllesmereUI page (PallyPowerIntegrationDB), so both always agree. With
 --  EllesmereUI loaded its page and visibility checklist are used instead.
 -------------------------------------------------------------------------------
 local ADDON, ns = ...
@@ -83,7 +83,7 @@ local options = {pages = {{
 			Toggle("enabled", "Blessings on unit frames",
 				"Hover a player, party or raid frame: the mouse wheel picks that player's blessing and the cast click casts it."),
 			Toggle("hideBar", "Hide the PallyPower bar",
-				"Hides PallyPower's own buff bar. /ppe assign, /pp blessings or a left-click on the minimap icon still open the assignment window.",
+				"Hides PallyPower's own buff bar. /ppi assign, /pp blessings or a left-click on the minimap icon still open the assignment window.",
 				Off("enabled")),
 		}},
 		{label = "Bindings", items = {
@@ -122,7 +122,7 @@ local options = {pages = {{
 			Slider("expiringSecs", "Running out under", 5, 300, 5, "s", nil,
 				function() return NoBorder() or not D().showExpiring end),
 			Toggle("dimOthers", "Grey out not yours",
-				"Greys the icon when the player doesn't have the blessing and it isn't yours to keep up."),
+				"Greys the icon when the blessing isn't yours to keep up. Its timer still shows if it's on them."),
 		}},
 		{label = "Cooldown", items = {
 			Toggle("cdSwipe", "Show swipe", "Shades the icon as your blessing on that player runs down, the same way the frame's own buffs do."),
@@ -140,10 +140,12 @@ local options = {pages = {{
 			Dropdown("casters", "Show casters", ns.CASTER_MODES, ns.CASTER_MODE_ORDER,
 				"While you hover a frame, the tooltip lists every paladin blessing on that player and who cast it.",
 				Off("enabled")),
+			Toggle("tellReplaced", "Tell them I replaced it",
+				"When your cast replaces another paladin's copy of that blessing, says so in /say."),
 		}},
 		{label = "Assignments", items = {
 			{type = "button", label = "PallyPower blessing assignments", text = "Open",
-				desc = "PallyPower's own window for every paladin's class assignments (/ppe assign).",
+				desc = "PallyPower's own window for every paladin's class assignments (/ppi assign).",
 				func = function() if ns.OpenAssignments then ns.OpenAssignments() end end},
 		}},
 	},
@@ -156,7 +158,7 @@ DUI:RegisterModule(ADDON, {
 	options = options,
 })
 
--- /ppe opens this page (Options.lua).
+-- /ppi opens this page (Options.lua).
 function ns.OpenDaylight()
 	local panel = DUI.OptionsPanel
 	if not (panel and type(panel.Show) == "function") then return false end

@@ -1,7 +1,7 @@
 -------------------------------------------------------------------------------
 --  PallyPower Integration  (WoW Forever)
 --
---  Hover an EllesmereUI or DaylightUI player, party or raid frame and:
+--  Hover an EllesmereUI or DaylightUI player, target, party or raid frame and:
 --    mouse wheel   picks the blessing for that player (a preview: once you
 --                  cast it, it becomes your PallyPower assignment and syncs);
 --                  optionally with Shift, Ctrl or Alt held
@@ -9,7 +9,7 @@
 --                  default; button 4/5 or a modifier + click in the settings)
 --  An icon on the frame shows the pick and how long your blessing has left
 --  (green: yours is on them, yellow: yours is running out, red: yours is
---  missing, greyed: missing but not yours to keep up); tooltip lines show which
+--  missing, greyed: not yours to keep up); tooltip lines show which
 --  paladin cast each blessing.
 --  Works in combat: the choices for every group member are prepared out of
 --  combat, and the wheel steps through them in secure code. Optionally hides
@@ -29,7 +29,7 @@ local CreateFrame, InCombatLockdown, IsInRaid, IsInGroup = CreateFrame, InCombat
 local GetTime, C_AddOns, C_Timer = GetTime, C_AddOns, C_Timer
 local issecret = _G.issecretvalue or function() return false end
 
-local WHEEL_BUTTON = "PallyPowerEUIWheel"
+local WHEEL_BUTTON = "PallyPowerIntegrationWheel"
 local NONE_ICON = "Interface\\Icons\\INV_Misc_QuestionMark"
 local WHITE = "Interface\\Buttons\\WHITE8x8"
 local EUI_SWIPE = "Interface\\AddOns\\EllesmereUI\\media\\white-square.png"
@@ -75,7 +75,8 @@ ns.DEFAULTS = {
 	showExpiring = true,          -- ...and this color once yours has little time left
 	expiringSecs = 30,
 	expiringColor = {r = 1, g = 0.85, b = 0.1, a = 1},
-	dimOthers    = true,          -- grey icon when it is missing and not yours to keep up
+	dimOthers    = true,          -- grey icon when it isn't yours to keep up
+	tellReplaced = true,          -- /say when your cast replaces another paladin's blessing
 	-- cooldown (your blessing's remaining time on that player)
 	cdSwipe      = true,
 	cdText       = true,
@@ -149,11 +150,21 @@ local function CopyDefault(v)
 end
 ns.CopyDefault = CopyDefault
 
+-- Until 1.2 the addon's folder was PallyPower_EllesmereUI, with its settings in
+-- PallyPowerEUIDB. When both folders are installed, the old one loads first
+-- (alphabetical), so its settings are here to copy once.
+local OLD_ADDON = "PallyPower_EllesmereUI"
+local oldLoaded = IsLoaded(OLD_ADDON)
+
 local db
 function ns.DB()
 	if not db then
-		PallyPowerEUIDB = type(PallyPowerEUIDB) == "table" and PallyPowerEUIDB or {}
-		db = PallyPowerEUIDB
+		if type(PallyPowerIntegrationDB) ~= "table" and type(PallyPowerEUIDB) == "table" then
+			PallyPowerIntegrationDB = {}
+			for k, v in pairs(PallyPowerEUIDB) do PallyPowerIntegrationDB[k] = CopyDefault(v) end
+		end
+		PallyPowerIntegrationDB = type(PallyPowerIntegrationDB) == "table" and PallyPowerIntegrationDB or {}
+		db = PallyPowerIntegrationDB
 		-- 1.0: "showIcon = false" became the "never" visibility
 		if db.showIcon == false and db.visibility == nil then db.visibility = "never" end
 		db.showIcon = nil
@@ -207,9 +218,18 @@ local function Active()
 	return ns.DB().enabled and FramesLoaded() and PallyReady()
 end
 
+-- A unit's name, or nil when the client keeps it secret (some instances, combat):
+-- secret strings can't be compared or used as table keys.
+local function SafeName(unit, full)
+	local name
+	if full then name = GetUnitName(unit, true) else name = UnitName(unit) end
+	if name == nil or issecret(name) then return nil end
+	return name
+end
+
 local function UnitInfo(unit)
 	if not unit or not UnitExists(unit) or not UnitIsPlayer(unit) then return end
-	local name = GetUnitName(unit, true)
+	local name = SafeName(unit, true)
 	local classID = PP:GetClassID((UnitClassBase(unit)))
 	if not name or not classID or classID < 1 then return end
 	return name, classID
@@ -218,6 +238,26 @@ end
 local function Assigned(name, classID)
 	local mine = PallyPower_NormalAssignments and PallyPower_NormalAssignments[PP.player]
 	return (mine and mine[classID] and mine[classID][name]) or 0
+end
+
+-- Who a cache entry is about right now: the target frame's player changes
+-- whenever you retarget, so read it live.
+local function Who(c)
+	if c.target then return UnitInfo("target") end
+	return c.name, c.classID
+end
+
+-- Your class (greater) blessing for classID.
+local function ClassBlessing(classID)
+	local _, greater = PP:GetSpellID(classID)
+	return greater or 0
+end
+
+-- A pick as PallyPower stores it: your class blessing counts as 0 (no
+-- individual assignment needed).
+local function AsAssignment(classID, b)
+	if b ~= 0 and b == ClassBlessing(classID) then return 0 end
+	return b
 end
 
 -- Same as PallyPower's own (file-local) SetNormalBlessings: write the assignment,
@@ -288,7 +328,7 @@ local ENTER = [[
 		self:SetAttribute("pp-ta", nil)
 		self:SetAttribute("pp-sa", nil)
 	end
-	-- not one of ours (pet, target, disabled)
+	-- not one of ours (pet, focus, disabled)
 	if not n or not ta then return end
 	pp_hover = self
 	local k = control:GetAttribute("k:" .. u) or 1
@@ -369,11 +409,18 @@ local function FontFor(f)
 	return path or STANDARD_TEXT_FONT, flags or "OUTLINE"
 end
 
+-- The target frame faces the player frame, so the icon's spot is mirrored there.
+local MIRROR = {LEFT = "RIGHT", RIGHT = "LEFT", TOPLEFT = "TOPRIGHT", TOPRIGHT = "TOPLEFT",
+	BOTTOMLEFT = "BOTTOMRIGHT", BOTTOMRIGHT = "BOTTOMLEFT"}
+local function Mirrored(f) return f:GetAttribute("unit") == "target" end
+local function Flip(point, flip) return flip and MIRROR[point] or point end
+
 -- Paints icon o on unit frame f.
 --   texture, usable : the picked blessing's icon and whether you can cast it
 --   state, start, duration : from BlessingState
---   owner : "mine" (you cast the one on them), "theirs" (another paladin's is on them),
---           "missing" (yours to cast, not on them), "none" (not on them, not yours)
+--   owner : "mine" (you cast the one on them), "theirs" (yours to keep up, but another
+--           paladin's is on them), "missing" (yours to keep up, not on them), "none"
+--           (not yours to keep up, on them or not: greyed, timer still shown)
 --           or nil (can't tell)
 -- Returns the next time the icon needs a repaint (timer threshold, expiring), or nil.
 function ns.PaintIcon(o, f, texture, usable, state, start, duration, owner)
@@ -436,8 +483,9 @@ function ns.PaintIcon(o, f, texture, usable, state, start, duration, owner)
 	if size <= 0 then
 		size = auto or math.max(14, math.min(24, (f:GetHeight() or 20) - 6))
 	end
+	local flip = Mirrored(f)
 	o:ClearAllPoints()
-	o:SetPoint(p1, target, p2, d.x or 0, d.y or 0)
+	o:SetPoint(Flip(p1, flip), target, Flip(p2, flip), (flip and -1 or 1) * (d.x or 0), d.y or 0)
 	o:SetSize(size, size)
 	o:SetFrameLevel(math.max(f:GetFrameLevel(), target:GetFrameLevel()) + 20)
 
@@ -470,7 +518,8 @@ function ns.PaintIcon(o, f, texture, usable, state, start, duration, owner)
 			local c = d.cdTextColor
 			fs:SetTextColor(c.r, c.g, c.b, c.a or 1)
 			fs:ClearAllPoints()
-			fs:SetPoint(d.cdTextPos or "CENTER", o, d.cdTextPos or "CENTER", d.cdTextX or 0, d.cdTextY or 0)
+			local tp = Flip(d.cdTextPos or "CENTER", flip)
+			fs:SetPoint(tp, o, tp, (flip and -1 or 1) * (d.cdTextX or 0), d.cdTextY or 0)
 		end
 		cd:Show()
 	else
@@ -559,6 +608,7 @@ local function UpdateIcon(f, condition)
 	local c = u and cache[u]
 	local k = c and header:GetAttribute("k:" .. u)
 	local e = c and k and c.list[k]
+	if c and c.target and not (UnitInfo("target") and UnitCanAssist("player", "target")) then e = nil end
 	if not e or not ShouldShow(f, condition) then
 		o:Hide()
 		return
@@ -610,9 +660,16 @@ local function UnitBlessings(unit)
 	local out, hidden = {}, false
 	local get = C_UnitAuras and C_UnitAuras.GetAuraDataByIndex
 	if not get then return out, hidden end
+	-- While auras are secret (combat, some instances) the client refuses addon
+	-- reads with an error: don't ask. pcall too, for the moments it refuses anyway.
+	if C_Secrets and C_Secrets.ShouldAurasBeSecret and C_Secrets.ShouldAurasBeSecret() then
+		blessingsSeen[unit] = {out, true}
+		return out, true
+	end
 	local names = BlessingNames()
 	for i = 1, 40 do
-		local a = get(unit, i, "HELPFUL")
+		local ok, a = pcall(get, unit, i, "HELPFUL")
+		if not ok then hidden = true break end
 		if not a then break end
 		local name = a.name
 		if issecret(name) then
@@ -653,9 +710,11 @@ end
 -- for that player: an individual pick, or your class assignment.
 local function YoursToCast(c, e)
 	if not e.track or e.track == 0 then return false end
-	if e.b ~= 0 then return Assigned(c.name, c.classID) == e.b end
-	local _, greater = PP:GetSpellID(c.classID)
-	return greater == e.track
+	local name, classID = Who(c)
+	if not name then return false end
+	local a = Assigned(name, classID)
+	if a == 0 then a = ClassBlessing(classID) end
+	return a == e.track
 end
 
 -- "mine" / "theirs" / "missing" / "none" / nil for the pick icon (see ns.PaintIcon).
@@ -666,7 +725,8 @@ function ns.Owner(unit, c, e, state)
 	end
 	local mine = MineOn(unit, e.track)
 	if mine == nil then return nil end
-	return mine and "mine" or "theirs"
+	if mine then return "mine" end
+	return YoursToCast(c, e) and "theirs" or "none"
 end
 
 local function CasterColor(e)
@@ -749,8 +809,9 @@ end
 --  Building each unit's choices (out of combat only)
 -------------------------------------------------------------------------------
 local function UnitTokens()
-	-- "player" always: the player frame lets you bless yourself solo, in party and in raid
-	local t = {"player"}
+	-- "player" always: the player frame lets you bless yourself solo, in party and in raid.
+	-- "target" always too, with a list that suits anyone (see BuildChoices).
+	local t = {"player", "target"}
 	if IsInRaid() then
 		for i = 1, MAX_RAID_MEMBERS do t[#t + 1] = "raid" .. i end
 	else
@@ -759,9 +820,34 @@ local function UnitTokens()
 	return t
 end
 
+-- The target frame: secure code can't follow a retarget in combat, so its list
+-- is every blessing you know (castable on anyone), starting at the target's pick.
+local function BuildTargetChoices()
+	local name, classID = UnitInfo("target")
+	local list, k = {}, 1
+	local want
+	if name then
+		want = previews[name]
+		if want == nil then want = Assigned(name, classID) end
+		if want == 0 then want = ClassBlessing(classID) end
+	end
+	for i = 1, 6 do
+		if PP:CanBuff(PP.player, i) then
+			local spell = PP:CanBuffBlessing(i, 0, "player")
+			if spell then
+				list[#list + 1] = {b = i, spell = spell, track = i, icon = PP.NormalBlessingIcons[i]}
+				if i == want then k = #list end
+			end
+		end
+	end
+	if #list == 0 then return end
+	return {target = true, list = list, k = k}
+end
+
 -- The cycle PallyPower's own player buttons use: 0 (the class blessing) then every
 -- blessing this paladin knows and the player still needs. The current pick always stays in.
 local function BuildChoices(unit)
+	if unit == "target" then return BuildTargetChoices() end
 	local name, classID = UnitInfo(unit)
 	if not name then return end
 	local assigned = Assigned(name, classID)
@@ -817,14 +903,14 @@ local function Wrap(f)
 	wrapped[f] = true
 end
 
--- DaylightUI's player frame (kind "unit" also covers target, focus...) and its
+-- DaylightUI's player and target frames (kind "unit" also covers focus...) and its
 -- party and raid tiles, through its public API.
 local function ScanDaylight()
 	local API = DUIAPI()
 	if not (API and type(API.Frames) == "function") then return end
 	for _, kind in ipairs({"unit", "party", "raid"}) do
 		for f, unit in API.Frames(kind) do
-			if kind ~= "unit" or unit == "player" then
+			if kind ~= "unit" or unit == "player" or unit == "target" then
 				Wrap(f)
 				if wrapped[f] then duiFrames[f] = true end
 			end
@@ -836,6 +922,7 @@ local function ScanFrames()
 	ScanDaylight()
 	-- EUI's own player frame, by name too, in case another addon owns ClickCastFrames
 	Wrap(_G.EllesmereUIUnitFrames_Player)
+	Wrap(_G.EllesmereUIUnitFrames_Target)
 	for _, hname in ipairs(HEADERS) do
 		local h = _G[hname]
 		if h and h.GetChildren then
@@ -987,7 +1074,11 @@ local function OnHeaderAttribute(_, name, value)
 	local e = c and value and c.list[value]
 	if not e then return end
 	c.k = value
-	previews[c.name] = (e.b ~= Assigned(c.name, c.classID)) and e.b or nil
+	local who, classID = Who(c)
+	if who then
+		local b = c.target and AsAssignment(classID, e.b) or e.b
+		previews[who] = (b ~= Assigned(who, classID)) and b or nil
+	end
 	UpdateIcons()
 	-- You can show up twice (player frame + your party/raid frame): rebuild so both agree.
 	-- In combat the other frame catches up when combat ends.
@@ -999,23 +1090,56 @@ end
 --  SENT names the target, SUCCEEDED (same cast GUID) says it went off.
 -------------------------------------------------------------------------------
 local castTargets = {}  -- cast GUID -> target name
+local castReplaces = {} -- cast GUID -> {paladin, blessing name, target} whose blessing it overwrites
 
 local function SpellName(id)
 	if C_Spell and C_Spell.GetSpellName then return C_Spell.GetSpellName(id) end
 	return GetSpellInfo and (GetSpellInfo(id))
 end
 
+-- Before the cast lands: does the target carry another paladin's copy of it?
+-- Read now, since the aura is gone once ours replaces it.
+local function OnCastSent(target, guid, spellID)
+	castTargets[guid] = target
+	castReplaces[guid] = nil
+	if not ns.DB().tellReplaced then return end
+	local b = BlessingNames()[SpellName(spellID) or ""]
+	if not b then return end
+	for _, u in ipairs(UnitTokens()) do
+		if UnitExists(u) and SafeName(u) == target then
+			for _, e in ipairs((UnitBlessings(u))) do
+				if e.b == b and e.mine == false and e.caster and e.caster ~= SafeName("player") then
+					castReplaces[guid] = {e.caster, e.name, target}
+					return
+				end
+			end
+			return
+		end
+	end
+end
+
 local function OnCastSucceeded(guid, spellID)
 	local target = guid and castTargets[guid]
 	if not target then return end
 	castTargets[guid] = nil
+	local r = castReplaces[guid]
+	castReplaces[guid] = nil
+	if r and ns.DB().tellReplaced then
+		local who = Ambiguate and Ambiguate(r[1], "short") or r[1]
+		local on = Ambiguate and Ambiguate(r[3], "short") or r[3]
+		local msg = r[3] == r[1] and ("I replaced " .. who .. "'s " .. r[2] .. ".")
+			or ("I replaced " .. who .. "'s " .. r[2] .. " on " .. on .. ".")
+		pcall(SendChatMessage, msg, "SAY")
+	end
 	local b = BlessingNames()[SpellName(spellID) or ""]
 	if not b then return end
 	for u, c in pairs(cache) do
 		local e = c.list[c.k]
-		if e and e.track == b and (c.name == target or UnitName(u) == target) then
-			previews[c.name] = nil
-			if e.b ~= Assigned(c.name, c.classID) then Assign(c.name, c.classID, e.b) end
+		local who, classID = Who(c)
+		if e and who and e.track == b and (who == target or SafeName(u) == target) then
+			local want = c.target and AsAssignment(classID, e.b) or e.b
+			previews[who] = nil
+			if want ~= Assigned(who, classID) then Assign(who, classID, want) end
 			UpdateIcons()
 			return
 		end
@@ -1031,7 +1155,7 @@ local function Setup()
 	-- PallyPower failed to load properly (its error is already reported): stay out of the way
 	if type(PP.UpdateLayout) ~= "function" or type(PP.CanBuff) ~= "function" then return end
 
-	header = CreateFrame("Frame", "PallyPowerEUIHeader", UIParent, "SecureHandlerBaseTemplate")
+	header = CreateFrame("Frame", "PallyPowerIntegrationHeader", UIParent, "SecureHandlerBaseTemplate")
 	header:HookScript("OnAttributeChanged", OnHeaderAttribute)
 
 	wheel = CreateFrame("Button", WHEEL_BUTTON, UIParent, "SecureActionButtonTemplate")
@@ -1050,18 +1174,19 @@ local function Setup()
 	ev:RegisterEvent("PLAYER_ENTERING_WORLD")
 	ev:RegisterEvent("SPELLS_CHANGED")
 	ev:RegisterEvent("UNIT_AURA")
+	ev:RegisterEvent("PLAYER_TARGET_CHANGED")
 	ev:RegisterUnitEvent("UNIT_SPELLCAST_SENT", "player")
 	ev:RegisterUnitEvent("UNIT_SPELLCAST_SUCCEEDED", "player")
 	ev:RegisterUnitEvent("UNIT_SPELLCAST_FAILED", "player")
 	ev:RegisterUnitEvent("UNIT_SPELLCAST_INTERRUPTED", "player")
-	ev:SetScript("OnEvent", function(_, event, unit, a2, a3)
+	ev:SetScript("OnEvent", function(_, event, unit, a2, a3, a4)
 		if event == "UNIT_SPELLCAST_SENT" then
 			-- (unit, target, castGUID, spellID)
-			if type(a2) == "string" and a2 ~= "" and a3 then castTargets[a3] = a2 end
+			if type(a2) == "string" and not issecret(a2) and a2 ~= "" and a3 then OnCastSent(a2, a3, a4) end
 		elseif event == "UNIT_SPELLCAST_SUCCEEDED" then
 			OnCastSucceeded(a2, a3)
 		elseif event == "UNIT_SPELLCAST_FAILED" or event == "UNIT_SPELLCAST_INTERRUPTED" then
-			if a2 then castTargets[a2] = nil end
+			if a2 then castTargets[a2] = nil castReplaces[a2] = nil end
 		elseif event == "UNIT_AURA" then
 			ForgetBlessings(unit)
 			if unit and cache[unit] then QueueIcons() end
@@ -1071,6 +1196,11 @@ local function Setup()
 			if dirty then Refresh() else UpdateIcons() end
 		elseif event == "PLAYER_REGEN_DISABLED" then
 			UpdateIcons()
+		elseif event == "PLAYER_TARGET_CHANGED" then
+			ForgetBlessings()
+			-- out of combat the target's list starts at its own pick; in combat the
+			-- list stays (it suits anyone) and only the icon follows
+			if InCombatLockdown() then UpdateIcons() else QueueRefresh() end
 		else
 			if event == "GROUP_ROSTER_UPDATE" or event == "PLAYER_ENTERING_WORLD" then
 				ForgetBlessings()  -- unit tokens may point at other players now
@@ -1097,5 +1227,13 @@ local boot = CreateFrame("Frame")
 boot:RegisterEvent("PLAYER_LOGIN")
 boot:SetScript("OnEvent", function(self)
 	self:UnregisterAllEvents()
+	ns.DB() -- takes the old folder's settings, if it's here
+	-- The old folder is running this session too: turn it off for next time and
+	-- stay out of its way until then, so the two never both hook the frames.
+	if oldLoaded then
+		if C_AddOns and C_AddOns.DisableAddOn then C_AddOns.DisableAddOn(OLD_ADDON) end
+		print("|cffF58CBAPallyPower Integration|r: the old PallyPower_EllesmereUI folder is turned off and your settings were copied. Type /reload to finish, then you can delete that folder.")
+		return
+	end
 	Setup()
 end)

@@ -1,6 +1,6 @@
 -------------------------------------------------------------------------------
 --  EllesmereUI skin for PallyPower's blessing assignment window
---  (/pp blessings, /ppe assign). Uses EllesmereUI's skinning API, so it follows
+--  (/pp blessings, /ppi assign). Uses EllesmereUI's skinning API, so it follows
 --  the user's theme and can be turned off under Blizzard Skins+ > Window
 --  Skins > Third-Party Addons ("PallyPower").
 -------------------------------------------------------------------------------
